@@ -174,6 +174,38 @@
   .role-badge{ font-size:9.5px; text-transform:uppercase; letter-spacing:0.05em; color:var(--ink-faint); }
   .logout-link{ font-size:11px; color:var(--ink-faint); cursor:pointer; text-decoration:underline; }
   .logout-link:hover{ color:var(--red); }
+  /* ---- Polish pass ---- */
+  .eyebrow{ font-family:var(--font-ui); font-size:10px; letter-spacing:0.12em; text-transform:uppercase; color:var(--ink-faint); font-weight:600; }
+  html{ color-scheme:dark; }
+  body{ -webkit-font-smoothing:antialiased; }
+  td, .stat-value, .asset-value{ font-variant-numeric:tabular-nums; }
+  .sidebar{ position:sticky; top:0; height:100vh; overflow-y:auto; }
+  .navlink{ transition:background .12s ease, color .12s ease; user-select:none; }
+  tbody tr:hover td, table tr:hover td{ background:rgba(255,255,255,0.025); }
+  th{ white-space:nowrap; }
+  button:focus-visible, .navlink:focus-visible, a.linklike:focus-visible, .logout-link:focus-visible{ outline:2px solid var(--emerald); outline-offset:2px; }
+  a.linklike:hover{ text-decoration:underline; }
+  button.btn:active{ transform:translateY(1px); }
+  input::placeholder, textarea::placeholder{ color:var(--ink-faint); }
+  input[type=number]{ -moz-appearance:textfield; }
+  input[type=number]::-webkit-outer-spin-button, input[type=number]::-webkit-inner-spin-button{ -webkit-appearance:none; margin:0; }
+  .plain-card, .ledger-card{ overflow-x:auto; }
+  .empty-state{ border:1px dashed var(--rule-strong); border-radius:8px; padding:22px; }
+  @media(max-width:700px){
+    #app{ flex-direction:column; }
+    .sidebar{ position:static; width:100%; height:auto; flex-direction:column; gap:12px; padding:14px 16px; border-right:none; border-bottom:1px solid var(--rule-strong); }
+    nav.navlist{ flex-direction:row; overflow-x:auto; gap:6px; padding-bottom:4px; }
+    .navlink{ white-space:nowrap; border-left:none; border-bottom:2px solid transparent; padding:8px 12px; }
+    .navlink.active{ border-left:none; border-bottom:2px solid var(--emerald); }
+    .sidebar-foot{ margin-top:0; }
+    main{ padding:16px 14px 40px; }
+    .page-title{ font-size:23px; }
+    .field-row{ flex-wrap:wrap; }
+    .field-row > .field{ min-width:calc(50% - 10px); max-width:none !important; }
+    .grid-4{ grid-template-columns:1fr; }
+    table{ min-width:480px; }
+  }
+  @media(prefers-reduced-motion:reduce){ *{ animation-duration:.01ms !important; transition:none !important; } }
 </style>
 </head>
 <body>
@@ -504,7 +536,7 @@ function sidebarHTML(){
     ['settings','Settings'],
   ];
   if(currentUser && currentUser.role === 'admin') navItems.push(['users','Users']);
-  const navHTML = navItems.map(([key,label])=>`<div class="navlink ${STATE.view===key?'active':''}" onclick="setView('${key}')">${label}</div>`).join('');
+  const navHTML = navItems.map(([key,label])=>`<div class="navlink ${STATE.view===key?'active':''}" tabindex="0" role="button" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();setView('${key}')}" onclick="setView('${key}')">${label}</div>`).join('');
   const roleLabel = currentUser ? (currentUser.role==='viewer' ? 'Viewer' : currentUser.role.charAt(0).toUpperCase()+currentUser.role.slice(1)) : '';
   return `
   <div class="sidebar">
@@ -570,12 +602,40 @@ function snapshotOwnerTotals(s){
   (s.investments||[]).forEach(i=>{ const owner=i.owner||'Shared'; totals[owner]=(totals[owner]||0)+toBase(num(i.value), i.currency); });
   return totals;
 }
-function projectedGoalInterest(principal, rate, startDate, maturityDate){
-  if(!startDate || !maturityDate || !rate) return 0;
-  const start = new Date(startDate+'T00:00:00');
-  const end = new Date(maturityDate+'T00:00:00');
-  const days = Math.max(0, (end-start)/(1000*60*60*24));
-  return principal * (rate/100) * (days/365);
+const GOAL_TXN_TYPES = ['Deposit','Interest credited','Withdrawal'];
+function goalTxns(g){
+  if(Array.isArray(g.transactions)) return g.transactions;
+  // legacy goal (no log yet): treat the old principal as an opening deposit, split by the saved shares
+  const out = [], pr = num(g.principal), sa = num(g.shareA), sb = num(g.shareB);
+  if(pr > 0){
+    const rest = Math.max(0, pr - sa - sb);
+    if(sa > 0) out.push({id:'legacyA', date:g.startDate||'', type:'Deposit', amount:sa, who:'a', note:'Opening balance', legacy:true});
+    if(sb > 0) out.push({id:'legacyB', date:g.startDate||'', type:'Deposit', amount:sb, who:'b', note:'Opening balance', legacy:true});
+    if(rest > 0.005) out.push({id:'legacyS', date:g.startDate||'', type:'Deposit', amount:rest, who:'shared', note:'Opening balance', legacy:true});
+  }
+  return out;
+}
+function goalBalances(g){
+  const r = {a:0, b:0, total:0, deposits:0, interest:0, withdrawn:0};
+  goalTxns(g).forEach(t=>{
+    const amt = num(t.amount);
+    const sign = t.type==='Withdrawal' ? -1 : 1;
+    if(t.type==='Deposit') r.deposits += amt;
+    else if(t.type==='Interest credited') r.interest += amt;
+    else r.withdrawn += amt;
+    r.total += sign*amt;
+    if(t.who==='a') r.a += sign*amt;
+    else if(t.who==='b') r.b += sign*amt;
+    else { r.a += sign*amt/2; r.b += sign*amt/2; }
+  });
+  return r;
+}
+function savingsGoalsTotalBase(profileKey){
+  return (STATE.savingsGoals||[]).filter(g=> g.status !== 'Withdrawn').reduce((t,g)=>{
+    const bal = goalBalances(g);
+    const v = profileKey==='house' ? bal.total : (profileKey==='a' ? bal.a : bal.b);
+    return t + toBase(v, g.currency);
+  }, 0);
 }
 function mergeCurrencyTotals(...totalsList){
   const merged = {};
@@ -719,13 +779,6 @@ function spendByCategoryTotals(profileKey){
     });
   });
   return totals;
-}
-function savingsGoalsTotalBase(profileKey){
-  return (STATE.savingsGoals||[]).filter(g=> g.status !== 'Withdrawn').reduce((t,g)=>{
-    if(profileKey === 'house') return t + toBase(num(g.principal), g.currency);
-    const share = profileKey==='a' ? num(g.shareA) : num(g.shareB);
-    return t + toBase(share, g.currency);
-  }, 0);
 }
 function availableExpenseMonths(profileKey){
   const profiles = profileKey==='house' ? ['a','b'] : [profileKey];
@@ -1027,6 +1080,7 @@ async function saveDraftSalary(p){
   render();
 }
 async function deleteSalary(p, id){
+  if(!confirm('Delete this salary slip? This can\'t be undone.')) return;
   const result = await apiDelete('salary_'+p, id);
   if(saveFailed(result, 'Delete')) return;
   STATE.salary[p] = STATE.salary[p].filter(s=>s.id!==id);
@@ -1261,7 +1315,7 @@ function updateExpenseSplit(field, value){
 }
 async function saveDraftExpense(p){
   const d = STATE.draft.data;
-  const entry = { id: d.id||uid(), statement_date: d.statement_date, card_name: d.card_name, currency:(d.currency||'').toUpperCase()||STATE.settings.baseCurrency,
+  const entry = { id: (d.id = d.id||uid()), statement_date: d.statement_date, card_name: d.card_name, currency:(d.currency||'').toUpperCase()||STATE.settings.baseCurrency,
     total_amount_due: num(d.total_amount_due), minimum_amount_due: d.minimum_amount_due!=null ? num(d.minimum_amount_due) : null,
     paidByA: num(d.paidByA), paidByB: num(d.paidByB), transactions: d.transactions||[] };
   const result = await apiSave('expenses_'+p, entry);
@@ -1272,6 +1326,7 @@ async function saveDraftExpense(p){
   render();
 }
 async function deleteExpense(p, id){
+  if(!confirm('Delete this card statement? This can\'t be undone.')) return;
   const result = await apiDelete('expenses_'+p, id);
   if(saveFailed(result, 'Delete')) return;
   STATE.expenses[p] = STATE.expenses[p].filter(s=>s.id!==id);
@@ -1304,23 +1359,7 @@ function viewInvest(){
   const ownerTotals = snapshotOwnerTotals(latest);
 
   const goalsList = [...(STATE.savingsGoals||[])].sort((a,b)=> (a.maturityDate||'').localeCompare(b.maturityDate||''));
-  const goalRows = goalsList.map(g=>{
-    const proj = projectedGoalInterest(num(g.principal), num(g.rate), g.startDate, g.maturityDate);
-    const splitParts = [];
-    if(num(g.shareA) > 0) splitParts.push(`${esc(profileName('a'))}: ${money(g.shareA, g.currency)}`);
-    if(num(g.shareB) > 0) splitParts.push(`${esc(profileName('b'))}: ${money(g.shareB, g.currency)}`);
-    const split = splitParts.length ? splitParts.join(' · ') : '<span style="color:var(--ink-faint)">—</span>';
-    return `<tr>
-      <td class="txt">${esc(g.name)}</td>
-      <td>${money(g.principal, g.currency)}</td>
-      <td class="txt">${num(g.rate).toFixed(2)}%/yr</td>
-      <td class="txt">${fmtDate(g.startDate)} → ${fmtDate(g.maturityDate)}</td>
-      <td class="txt">${esc(g.status||'Active')}</td>
-      <td class="txt">${split}</td>
-      <td>${money(proj, g.currency)}</td>
-      <td>${canEdit() ? `<a class="linklike" onclick="startEditGoal('${g.id}')">edit</a> · <button class="icon-btn" onclick="deleteGoal('${g.id}')">✕</button>` : ''}</td>
-    </tr>`;
-  }).join('');
+  const goalRows = goalsList.map(g=> goalCardHTML(g)).join('');
 
   return `
   <h1 class="page-title">Cash &amp; Investments</h1>
@@ -1341,9 +1380,9 @@ function viewInvest(){
 
   <div class="plain-card">
     <div class="card-title">Savings goals <span class="eyebrow">Fixed-term, e.g. Maya, GCash</span></div>
-    <p class="page-sub" style="margin-bottom:14px;">For goal-based savings where you lock in an amount and rate and hold until a set date — can be split between the two of you if you both contributed.</p>
+    <p class="page-sub" style="margin-bottom:14px;">Log every deposit, interest credit and withdrawal as it actually happens — the balance is the sum of your entries, nothing is estimated.</p>
     ${draftGoalHTML()}
-    ${goalRows ? `<table style="margin-top:14px;"><tr><th>Goal</th><th>Principal</th><th>Rate</th><th>Term</th><th>Status</th><th>Split</th><th>Projected interest</th><th></th></tr>${goalRows}</table>` : `<div class="empty-state">No savings goals added yet.</div>`}
+    ${goalRows ? `<div style="margin-top:14px;">${goalRows}</div>` : `<div class="empty-state">No savings goals added yet.</div>`}
   </div>
 
   <div class="plain-card">
@@ -1426,6 +1465,7 @@ async function saveDraftSnapshot(){
   render();
 }
 async function deleteSnapshot(id){
+  if(!confirm('Delete this snapshot? This can\'t be undone.')) return;
   const result = await apiDelete('snapshots', id);
   if(saveFailed(result, 'Delete')) return;
   STATE.snapshots = STATE.snapshots.filter(s=>s.id!==id);
@@ -1476,7 +1516,7 @@ async function saveDraftFx(){
   if(!d.fromCurrency || !d.toCurrency || !num(d.fromAmount) || !num(d.toAmount)){
     alert('Fill in the amount and currency on both sides of the transfer.'); return;
   }
-  const entry = { id: d.id||uid(), date: d.date||new Date().toISOString().slice(0,10),
+  const entry = { id: (d.id = d.id||uid()), date: d.date||new Date().toISOString().slice(0,10),
     fromAmount: num(d.fromAmount), fromCurrency: (d.fromCurrency||'').toUpperCase(),
     toAmount: num(d.toAmount), toCurrency: (d.toCurrency||'').toUpperCase(),
     fee: d.fee!=null ? num(d.fee) : 0, feeCurrency: (d.feeCurrency||d.fromCurrency||'').toUpperCase(),
@@ -1489,9 +1529,115 @@ async function saveDraftFx(){
   render();
 }
 async function deleteFx(id){
+  if(!confirm('Delete this FX transfer? This can\'t be undone.')) return;
   const result = await apiDelete('fx_transfers', id);
   if(saveFailed(result, 'Delete')) return;
   STATE.fxTransfers = STATE.fxTransfers.filter(f=>f.id!==id);
+  render();
+}
+
+function goalCardHTML(g){
+  const bal = goalBalances(g);
+  const txns = [...goalTxns(g)].sort((x,y)=> (y.date||'').localeCompare(x.date||''));
+  const whoLabel = w => w==='a' ? profileName('a') : (w==='b' ? profileName('b') : 'Shared');
+  const editing = STATE.draft && STATE.draft.kind==='goaltxn' && STATE.draft.goalId===g.id;
+  const rows = txns.map(t=>{
+    const neg = t.type==='Withdrawal';
+    return `<tr>
+      <td class="txt">${fmtDate(t.date)}</td>
+      <td class="txt">${esc(t.type)}</td>
+      <td class="txt">${esc(whoLabel(t.who))}</td>
+      <td style="color:${neg?'var(--red)':'var(--emerald)'}">${neg?'−':'+'}${money(t.amount, g.currency)}</td>
+      <td class="txt">${esc(t.note||'')}</td>
+      <td>${canEdit() ? (t.legacy ? '' : `<a class="linklike" onclick="startEditGoalTxn('${g.id}','${t.id}')">edit</a> · <button class="icon-btn" onclick="deleteGoalTxn('${g.id}','${t.id}')">✕</button>`) : ''}</td>
+    </tr>`;
+  }).join('');
+  const meta = [];
+  if(num(g.rate) > 0) meta.push(`${num(g.rate).toFixed(2)}%/yr advertised`);
+  if(g.startDate || g.maturityDate) meta.push(`${fmtDate(g.startDate)} → ${fmtDate(g.maturityDate)}`);
+  meta.push(esc(g.status||'Active'));
+  return `
+  <div class="ledger-card" style="margin-bottom:14px; background:var(--bg-panel);">
+    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap;">
+      <div>
+        <div style="font-family:var(--serif); font-size:20px;">${esc(g.name)}</div>
+        <div class="eyebrow" style="margin-top:4px;">${meta.join(' · ')}</div>
+      </div>
+      <div style="text-align:right;">
+        <div class="eyebrow">Current balance</div>
+        <div style="font-family:var(--mono); font-size:22px;">${money(bal.total, g.currency)}</div>
+      </div>
+    </div>
+    <div style="display:flex; flex-wrap:wrap; gap:18px; margin:12px 0; font-size:13px; color:var(--ink-soft);">
+      <span>Deposited <strong>${money(bal.deposits, g.currency)}</strong></span>
+      <span>Interest earned <strong style="color:var(--emerald)">${money(bal.interest, g.currency)}</strong></span>
+      <span>Withdrawn <strong>${money(bal.withdrawn, g.currency)}</strong></span>
+      <span>${esc(profileName('a'))}: <strong>${money(bal.a, g.currency)}</strong></span>
+      <span>${esc(profileName('b'))}: <strong>${money(bal.b, g.currency)}</strong></span>
+    </div>
+    ${editing ? draftGoalTxnHTML(g) : (canEdit() ? `<div style="display:flex; gap:10px; margin-bottom:10px;"><button class="btn ghost" onclick="startAddGoalTxn('${g.id}')">+ Add transaction</button><button class="btn ghost" onclick="startEditGoal('${g.id}')">Edit goal</button><button class="btn ghost" onclick="deleteGoal('${g.id}')">Delete goal</button></div>` : '')}
+    ${rows ? `<div style="overflow-x:auto;"><table><tr><th>Date</th><th>Type</th><th>Whose</th><th>Amount</th><th>Note</th><th></th></tr>${rows}</table></div>` : `<div class="empty-state">No transactions yet — add the first deposit.</div>`}
+    ${g.notes ? `<div class="eyebrow" style="margin-top:10px;">Notes: ${esc(g.notes)}</div>` : ''}
+  </div>`;
+}
+function draftGoalTxnHTML(g){
+  const d = STATE.draft.data;
+  return `
+  <div class="ledger-card" style="margin-bottom:12px; background:var(--bg-soft, rgba(255,255,255,.03));">
+    <div class="card-title">${d.id ? 'Edit transaction' : 'New transaction'} <span class="eyebrow">${esc(g.currency)}</span></div>
+    <div class="field-row">
+      <div class="field"><label class="field-label">Date</label><input type="date" value="${esc(d.date||'')}" oninput="updateDraftField('date',this.value)"></div>
+      <div class="field"><label class="field-label">Type</label><select onchange="updateDraftField('type',this.value)">${GOAL_TXN_TYPES.map(t=>`<option ${d.type===t?'selected':''}>${t}</option>`).join('')}</select></div>
+      <div class="field"><label class="field-label">Whose</label><select onchange="updateDraftField('who',this.value)">
+        <option value="a" ${d.who==='a'?'selected':''}>${esc(profileName('a'))}</option>
+        <option value="b" ${d.who==='b'?'selected':''}>${esc(profileName('b'))}</option>
+        <option value="shared" ${d.who==='shared'?'selected':''}>Shared (50/50)</option></select></div>
+      <div class="field"><label class="field-label">Amount</label><input type="number" step="0.01" value="${d.amount??''}" oninput="updateDraftField('amount',this.value)"></div>
+    </div>
+    <div class="field"><label class="field-label">Note</label><input type="text" placeholder="e.g. monthly top-up, interest payout" value="${esc(d.note||'')}" oninput="updateDraftField('note',this.value)"></div>
+    <div style="display:flex; gap:10px;">
+      <button class="btn" onclick="saveGoalTxn()">Save transaction</button>
+      <button class="btn ghost" onclick="cancelDraft()">Discard</button>
+    </div>
+  </div>`;
+}
+function startAddGoalTxn(goalId){
+  const today = new Date().toISOString().slice(0,10);
+  STATE.draft = { kind:'goaltxn', goalId, data:{ id:'', date:today, type:'Deposit', who:(STATE.currentProfile==='b'?'b':'a'), amount:null, note:'' } };
+  render();
+}
+function startEditGoalTxn(goalId, id){
+  const g = (STATE.savingsGoals||[]).find(x=>x.id===goalId); if(!g) return;
+  const t = goalTxns(g).find(x=>x.id===id); if(!t) return;
+  STATE.draft = { kind:'goaltxn', goalId, data:{ ...t } };
+  render();
+}
+// Persist a goal's full transaction list; the opening balance of a legacy goal is carried over as real entries
+async function persistGoalTxns(g, txns){
+  const entry = { ...g, transactions: txns };
+  const result = await apiSave('savings_goals', entry);
+  if(saveFailed(result, 'Save')) return false;
+  STATE.savingsGoals = STATE.savingsGoals.filter(x=>x.id!==entry.id);
+  STATE.savingsGoals.push(entry);
+  return true;
+}
+async function saveGoalTxn(){
+  const g = (STATE.savingsGoals||[]).find(x=>x.id===STATE.draft.goalId); if(!g) return;
+  const d = STATE.draft.data;
+  if(!num(d.amount) || num(d.amount) <= 0){ alert('Enter an amount greater than zero.'); return; }
+  if(!d.date){ alert('Pick a date.'); return; }
+  const t = { id: (d.id = d.id||uid()), date:d.date, type:d.type||'Deposit', who:d.who||'a', amount:num(d.amount), note:d.note||'' };
+  const txns = goalTxns(g).filter(x=>x.id!==t.id).map(x=>{ const c={...x}; delete c.legacy; return c; });
+  txns.push(t);
+  if(!(await persistGoalTxns(g, txns))) return;
+  STATE.draft = null;
+  render();
+}
+async function deleteGoalTxn(goalId, id){
+  const g = (STATE.savingsGoals||[]).find(x=>x.id===goalId); if(!g) return;
+  if(!confirm('Delete this transaction?')) return;
+  const txns = goalTxns(g).filter(x=>x.id!==id).map(x=>{ const c={...x}; delete c.legacy; return c; });
+  if(!(await persistGoalTxns(g, txns))) return;
   render();
 }
 
@@ -1501,28 +1647,21 @@ function draftGoalHTML(){
     return `<button class="btn ghost" onclick="startAddGoal()">+ Add a savings goal</button>`;
   }
   const d = STATE.draft.data;
-  const proj = projectedGoalInterest(num(d.principal), num(d.rate), d.startDate, d.maturityDate);
   return `
   <div class="ledger-card">
     <div class="card-title">${d.id ? 'Edit savings goal' : 'New savings goal'}</div>
     <div class="field"><label class="field-label">Goal name</label><input type="text" placeholder="e.g. Maya - Emergency Fund" value="${esc(d.name||'')}" oninput="updateDraftField('name',this.value)"></div>
     <div class="field-row">
-      <div class="field"><label class="field-label">Principal (amount put in)</label><input type="number" step="0.01" value="${d.principal??''}" oninput="updateDraftField('principal',this.value)"></div>
       <div class="field" style="max-width:110px"><label class="field-label">Currency</label><input type="text" list="ledgerCurrencyList" value="${esc(d.currency||STATE.settings.baseCurrency)}" oninput="updateDraftField('currency',this.value.toUpperCase())"></div>
-      <div class="field" style="max-width:120px"><label class="field-label">Rate %/yr</label><input type="number" step="0.01" value="${d.rate??''}" oninput="updateDraftField('rate',this.value)"></div>
+      <div class="field" style="max-width:150px"><label class="field-label">Advertised rate %/yr</label><input type="number" step="0.01" value="${d.rate??''}" oninput="updateDraftField('rate',this.value)"></div>
+      <div class="field" style="max-width:170px"><label class="field-label">Status</label><select onchange="updateDraftField('status',this.value)">${GOAL_STATUS_OPTIONS.map(s=>`<option ${d.status===s?'selected':''}>${s}</option>`).join('')}</select></div>
     </div>
     <div class="field-row">
       <div class="field"><label class="field-label">Start date</label><input type="date" value="${esc(d.startDate||'')}" oninput="updateDraftField('startDate',this.value)"></div>
       <div class="field"><label class="field-label">Hold until (maturity)</label><input type="date" value="${esc(d.maturityDate||'')}" oninput="updateDraftField('maturityDate',this.value)"></div>
-      <div class="field" style="max-width:170px"><label class="field-label">Status</label><select onchange="updateDraftField('status',this.value)">${GOAL_STATUS_OPTIONS.map(s=>`<option ${d.status===s?'selected':''}>${s}</option>`).join('')}</select></div>
     </div>
-    <label class="field-label">Split between you two <span style="font-weight:400;text-transform:none;font-size:11px">(leave one at 0 if it's only one of you)</span></label>
-    <div class="field-row">
-      <div class="field"><label class="field-label">${esc(profileName('a'))}'s share</label><input type="number" step="0.01" value="${d.shareA??0}" oninput="updateDraftField('shareA',this.value)"></div>
-      <div class="field"><label class="field-label">${esc(profileName('b'))}'s share</label><input type="number" step="0.01" value="${d.shareB??0}" oninput="updateDraftField('shareB',this.value)"></div>
-    </div>
-    <div class="notice">Projected interest if held to maturity: <strong>${money(proj, d.currency||STATE.settings.baseCurrency)}</strong> (simple interest estimate, not compounded)</div>
-    <div class="field" style="margin-top:12px;"><label class="field-label">Notes</label><input type="text" value="${esc(d.notes||'')}" oninput="updateDraftField('notes',this.value)"></div>
+    <div class="field"><label class="field-label">Notes</label><input type="text" value="${esc(d.notes||'')}" oninput="updateDraftField('notes',this.value)"></div>
+    <div class="notice">Amounts aren't entered here — add deposits, interest credited and withdrawals as transactions once the goal is saved.</div>
     <hr class="divider">
     <div style="display:flex; gap:10px;">
       <button class="btn" onclick="saveDraftGoal()">Save</button>
@@ -1532,7 +1671,7 @@ function draftGoalHTML(){
 }
 function startAddGoal(){
   const today = new Date().toISOString().slice(0,10);
-  STATE.draft = { kind:'goal', data:{ id:'', name:'', principal:null, currency:STATE.settings.baseCurrency, rate:null, startDate:today, maturityDate:'', status:'Active', shareA:0, shareB:0, notes:'' } };
+  STATE.draft = { kind:'goal', data:{ id:'', name:'', currency:STATE.settings.baseCurrency, rate:null, startDate:today, maturityDate:'', status:'Active', notes:'', transactions:[] } };
   render();
 }
 function startEditGoal(id){
@@ -1542,10 +1681,12 @@ function startEditGoal(id){
 }
 async function saveDraftGoal(){
   const d = STATE.draft.data;
-  if(!d.name || !num(d.principal)){ alert('Goal name and principal amount are required.'); return; }
-  const entry = { id: d.id||uid(), name: d.name, principal: num(d.principal), currency:(d.currency||'').toUpperCase()||STATE.settings.baseCurrency,
+  if(!d.name){ alert('Give the goal a name.'); return; }
+  const existing = d.id ? (STATE.savingsGoals||[]).find(x=>x.id===d.id) : null;
+  const txns = existing ? goalTxns(existing).map(x=>{ const c={...x}; delete c.legacy; return c; }) : [];
+  const entry = { id: (d.id = d.id||uid()), name: d.name, currency:(d.currency||'').toUpperCase()||STATE.settings.baseCurrency,
     rate: num(d.rate), startDate: d.startDate||'', maturityDate: d.maturityDate||'', status: d.status||'Active',
-    shareA: num(d.shareA), shareB: num(d.shareB), notes: d.notes||'' };
+    notes: d.notes||'', transactions: txns };
   const result = await apiSave('savings_goals', entry);
   if(saveFailed(result, 'Save')) return;
   STATE.savingsGoals = STATE.savingsGoals.filter(g=>g.id!==entry.id);
@@ -1554,6 +1695,7 @@ async function saveDraftGoal(){
   render();
 }
 async function deleteGoal(id){
+  if(!confirm('Delete this goal and all of its transactions?')) return;
   const result = await apiDelete('savings_goals', id);
   if(saveFailed(result, 'Delete')) return;
   STATE.savingsGoals = STATE.savingsGoals.filter(g=>g.id!==id);
@@ -1634,6 +1776,7 @@ async function saveDraftAsset(){
   render();
 }
 async function deleteAsset(id){
+  if(!confirm('Delete this asset? This can\'t be undone.')) return;
   const result = await apiDelete('assets', id);
   if(saveFailed(result, 'Delete')) return;
   STATE.assets = STATE.assets.filter(a=>a.id!==id);
@@ -1715,7 +1858,7 @@ function startEditCard(id){
 async function saveDraftCard(){
   const d = STATE.draft.data;
   if(!d.nickname){ alert('Give the card a nickname'); return; }
-  const entry = { id: d.id||uid(), owner: d.owner||STATE.currentProfile, nickname: d.nickname, issuer: d.issuer||'',
+  const entry = { id: (d.id = d.id||uid()), owner: d.owner||STATE.currentProfile, nickname: d.nickname, issuer: d.issuer||'',
     last4: (d.last4||'').replace(/\D/g,'').slice(0,4), creditLimit: num(d.creditLimit), currency:(d.currency||'').toUpperCase()||STATE.settings.baseCurrency,
     annualFee: d.annualFee!=null ? num(d.annualFee) : 0, statementDay: d.statementDay?num(d.statementDay):null, dueDay: d.dueDay?num(d.dueDay):null, notes: d.notes||'' };
   const result = await apiSave('creditcards', entry);
@@ -1726,6 +1869,7 @@ async function saveDraftCard(){
   render();
 }
 async function deleteCard(id){
+  if(!confirm('Delete this card? This can\'t be undone.')) return;
   const result = await apiDelete('creditcards', id);
   if(saveFailed(result, 'Delete')) return;
   STATE.creditCards = STATE.creditCards.filter(c=>c.id!==id);
@@ -1842,7 +1986,7 @@ function startEditRecurring(p, id){
 async function saveDraftRecurring(p){
   const d = STATE.draft.data;
   if(!d.name){ alert('Name is required'); return; }
-  const entry = { id: d.id||uid(), name: d.name, category: d.category||'Other', amount: num(d.amount),
+  const entry = { id: (d.id = d.id||uid()), name: d.name, category: d.category||'Other', amount: num(d.amount),
     currency:(d.currency||'').toUpperCase()||STATE.settings.baseCurrency, frequency: d.frequency||'monthly', notes: d.notes||'', active: d.active!==false };
   const result = await apiSave('recurring_'+p, entry);
   if(saveFailed(result, 'Save')) return;
@@ -1852,6 +1996,7 @@ async function saveDraftRecurring(p){
   render();
 }
 async function deleteRecurring(p, id){
+  if(!confirm('Delete this recurring expense? This can\'t be undone.')) return;
   const result = await apiDelete('recurring_'+p, id);
   if(saveFailed(result, 'Delete')) return;
   STATE.recurring[p] = STATE.recurring[p].filter(r=>r.id!==id);
@@ -2049,7 +2194,7 @@ function startEditGovtBenefit(p, id){
 }
 async function saveDraftGovtBenefit(p){
   const d = STATE.draft.data;
-  const entry = { id: d.id||uid(), program: d.program||'Other', entryType: d.entryType||'Contribution', date: d.date||'',
+  const entry = { id: (d.id = d.id||uid()), program: d.program||'Other', entryType: d.entryType||'Contribution', date: d.date||'',
     amount: num(d.amount), currency:(d.currency||'').toUpperCase()||STATE.settings.baseCurrency, notes: d.notes||'' };
   const result = await apiSave('govtbenefits_'+p, entry);
   if(saveFailed(result, 'Save')) return;
@@ -2059,6 +2204,7 @@ async function saveDraftGovtBenefit(p){
   render();
 }
 async function deleteGovtBenefit(p, id){
+  if(!confirm('Delete this government benefit entry? This can\'t be undone.')) return;
   const result = await apiDelete('govtbenefits_'+p, id);
   if(saveFailed(result, 'Delete')) return;
   STATE.govtBenefits[p] = STATE.govtBenefits[p].filter(g=>g.id!==id);
