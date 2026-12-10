@@ -123,7 +123,7 @@
   button.icon-btn{ background:none; border:none; color:var(--ink-faint); cursor:pointer; font-size:14px; padding:2px 6px;}
   button.icon-btn:hover{ color:var(--red); }
 
-  input[type=text], input[type=number], input[type=date], select, textarea{
+  input[type=text], input[type=number], input[type=date], input[type=password], input[type=email], select, textarea{
     background:var(--bg-input); border:1px solid var(--rule-strong); color:var(--ink);
     padding:7px 9px; border-radius:5px; font-family:var(--font-ui); font-size:13px; width:100%;
   }
@@ -646,6 +646,32 @@ function currencyPillsHTML(totals){
   const codes = Object.keys(totals).sort((a,b)=> toBase(totals[b],b)-toBase(totals[a],a));
   if(!codes.length) return '<span style="color:var(--ink-faint)">—</span>';
   return codes.map(code=>`<span class="pill">${money(totals[code], code)}</span>`).join(' ');
+}
+function personSummary(snap){
+  const nameA = profileName('a'), nameB = profileName('b');
+  const rows = { a:{label:nameA,cash:0,inv:0,goals:0}, b:{label:nameB,cash:0,inv:0,goals:0}, shared:{label:'Shared',cash:0,inv:0,goals:0} };
+  const bucket = o => o===nameA ? 'a' : (o===nameB ? 'b' : 'shared');
+  if(snap){
+    (snap.cash||[]).forEach(c=>{ rows[bucket(c.owner)].cash += toBase(num(c.amount), c.currency); });
+    (snap.investments||[]).forEach(i=>{ rows[bucket(i.owner)].inv += toBase(num(i.value), i.currency); });
+  }
+  rows.a.goals = savingsGoalsTotalBase('a');
+  rows.b.goals = savingsGoalsTotalBase('b');
+  return rows;
+}
+function personSummaryHTML(snap){
+  const rows = personSummary(snap);
+  const base = STATE.settings.baseCurrency;
+  const tot = r => r.cash + r.inv + r.goals;
+  const list = [rows.a, rows.b, rows.shared];
+  const sum = k => list.reduce((t,r)=>t+r[k],0);
+  const body = list.map(r=>`<tr><td class="txt"><strong>${esc(r.label)}</strong></td><td>${money(r.cash, base)}</td><td>${money(r.inv, base)}</td><td>${money(r.goals, base)}</td><td><strong>${money(tot(r), base)}</strong></td></tr>`).join('');
+  const foot = `<tr><td class="txt"><strong>Household</strong></td><td>${money(sum('cash'), base)}</td><td>${money(sum('inv'), base)}</td><td>${money(sum('goals'), base)}</td><td><strong>${money(list.reduce((t,r)=>t+tot(r),0), base)}</strong></td></tr>`;
+  return `<div class="plain-card">
+    <div class="card-title">Total by person <span class="eyebrow">${esc(base)}, converted${snap ? ' · snapshot '+fmtDate(snap.date) : ''}</span></div>
+    <div style="overflow-x:auto;"><table><tr><th>Person</th><th>Cash</th><th>Investments</th><th>Savings goals</th><th>Total</th></tr>${body}${foot}</table></div>
+    <div class="notice" style="margin-top:12px;">"Shared" is anything tagged Shared in the snapshot. Savings goals are split from each goal's transactions (Shared = 50/50).</div>
+  </div>`;
 }
 function ownerPillsHTML(totals){
   const owners = Object.keys(totals).sort((a,b)=> totals[b]-totals[a]);
@@ -1356,7 +1382,6 @@ function viewInvest(){
     </tr>`;
   }).join('');
 
-  const ownerTotals = snapshotOwnerTotals(latest);
 
   const goalsList = [...(STATE.savingsGoals||[])].sort((a,b)=> (a.maturityDate||'').localeCompare(b.maturityDate||''));
   const goalRows = goalsList.map(g=> goalCardHTML(g)).join('');
@@ -1365,15 +1390,11 @@ function viewInvest(){
   <h1 class="page-title">Cash &amp; Investments</h1>
   <p class="page-sub">One shared household record, as of a given date, in whatever currencies apply.</p>
 
-  <div class="grid-2">
-    <div class="plain-card">
-      <div class="card-title">Currency breakdown <span class="eyebrow">${latest ? 'As of '+fmtDate(latest.date) : 'No snapshot yet'}</span></div>
-      <div style="display:flex; flex-wrap:wrap; gap:10px;">${currencyPillsHTML(latestTotals)}</div>
-    </div>
-    <div class="plain-card">
-      <div class="card-title">By owner <span class="eyebrow">${esc(STATE.settings.baseCurrency)}, converted</span></div>
-      <div style="display:flex; flex-wrap:wrap; gap:10px;">${ownerPillsHTML(ownerTotals)}</div>
-    </div>
+  ${personSummaryHTML(latest)}
+
+  <div class="plain-card">
+    <div class="card-title">Currency breakdown <span class="eyebrow">${latest ? 'As of '+fmtDate(latest.date) : 'No snapshot yet'}</span></div>
+    <div style="display:flex; flex-wrap:wrap; gap:10px;">${currencyPillsHTML(latestTotals)}</div>
   </div>
 
   ${draftSnapshotHTML()}
